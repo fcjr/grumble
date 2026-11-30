@@ -65,17 +65,13 @@ final class MicTrackRecorder {
         if voice {
             do {
                 try input.setVoiceProcessingEnabled(true)
-                // The voice unit makes macOS treat the session like a call
-                // and duck other audio - the meeting playing through the
-                // speakers would get quieter the moment recording starts.
-                input.voiceProcessingOtherAudioDuckingConfiguration =
-                    .init(enableAdvancedDucking: false, duckingLevel: .min)
             } catch {
                 NSLog("Grumble: mic voice processing unavailable (\(error)); recording raw")
                 voice = false
             }
         }
         pinPreferredDevice(input)
+        if voice { disableDucking(input) }
 
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
@@ -132,6 +128,25 @@ final class MicTrackRecorder {
             file = nil
             throw RecorderError.engineStartFailed(error)
         }
+        // The unit re-reads its ducking state when it starts running, so
+        // apply it again now that the graph is live.
+        if voice { disableDucking(input) }
+    }
+
+    /// The voice unit makes macOS treat the session like a call and duck
+    /// other audio, so the meeting playing through the speakers gets quieter
+    /// the moment recording starts. Must run after device pinning, which
+    /// resets the unit's properties.
+    private func disableDucking(_ input: AVAudioInputNode) {
+        input.voiceProcessingOtherAudioDuckingConfiguration =
+            .init(enableAdvancedDucking: false, duckingLevel: .min)
+        // `.min` still ducks; the legacy kAUVoiceIOProperty_DuckNonVoiceAudio
+        // (2104) switch turns it off entirely where the OS honors it.
+        guard let unit = input.audioUnit else { return }
+        var off: UInt32 = 0
+        AudioUnitSetProperty(
+            unit, AudioUnitPropertyID(2104), kAudioUnitScope_Global, 0,
+            &off, UInt32(MemoryLayout<UInt32>.size))
     }
 
     /// Point the input node at the microphone chosen in the menu. Pinning has
